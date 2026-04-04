@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+*.egg-info/
+dist/
+build/
+config.yaml
+dataset/cases/*/
+dataset/benchmark_cases.json
+dataset/dataset_stats_report.md
+expert_review/*.csv
+expert_review/*.xlsx
+results/

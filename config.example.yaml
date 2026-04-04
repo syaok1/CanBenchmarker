@@ -1,0 +1,66 @@
+# HNC-Benchmark 配置文件模板
+# 使用方式：复制本文件为 config.yaml，填写实际路径和 API Key
+# 所有数据路径均可通过命令行参数覆盖（--hancock-root, --output-root 等）
+
+# ── 数据路径 ──────────────────────────────────────────────────
+# Hancock 数据集根目录（由 TCIA / IBM Aspera 下载）
+# 目录结构须包含：StructuredData/, TextData/, WSI_PrimaryTumor/, WSI_LymphNode/
+hancock_root: "/path/to/HANCOCK"
+
+# 生成的 Case 数据集输出目录
+output_root: "./dataset"
+
+# 专家审核文件输出目录（CSV 和 XLSX 工作表）
+expert_review_root: "./expert_review"
+
+# ── API Key ──────────────────────────────────────────────────
+# 用于 LLM-Judge 评分和 evidence anchor 自动提取（Anthropic Claude）
+# 推荐模型：claude-sonnet-4-6
+anthropic_api_key: "sk-ant-..."
+
+# OpenAI API Key（可选，用于被测模型 GPT-4o 等）
+openai_api_key: ""
+
+# Google API Key（可选，用于被测模型 Gemini Pro Vision 等）
+google_api_key: ""
+
+# ── 开发/调试模式 ─────────────────────────────────────────────
+# true = 使用内置 mock 数据跑通全流程，无需真实 Hancock 数据
+# 也可在命令行追加 --dry-run 单独控制各脚本
+mock_mode: false
+
+# ── Case 筛选 ────────────────────────────────────────────────
+# 处理患者 ID 范围（留空则处理全部）
+# patient_id_start: "0001"
+# patient_id_end: "0763"
+
+# 是否跳过531号患者（p16 未测试，建议剔除）
+skip_patient_531: true
+
+# ── 评测参数 ─────────────────────────────────────────────────
+# LLM-Judge 每字段评估次数（取多数，建议保持2）
+judge_eval_rounds: 2
+
+# LLM-Judge 使用的模型
+judge_model: "claude-sonnet-4-6"
+
+# ── WSI Patch 提取参数 ───────────────────────────────────────
+wsi:
+  # 目标分辨率（µm/px）
+  primary_5x_mpp: 2.0
+  primary_20x_mpp: 0.5
+  lymphnode_10x_mpp: 1.0
+
+  # 比例尺标注长度（µm）
+  scalebar_um: 100
+
+  # 图像质量（JPEG，1-95）
+  jpeg_quality: 85
+
+# ── 云存储（PHASE 2 可选）────────────────────────────────────
+# oss:
+#   provider: "aliyun"           # "aliyun" | "tencent"
+#   bucket: "hnc-benchmark"
+#   endpoint: "oss-cn-hangzhou.aliyuncs.com"
+#   access_key_id: ""
+#   access_key_secret: ""
