@@ -42,7 +42,18 @@ adjuvant_router.py — 辅助治疗决策规则引擎
 """
 
 import argparse
+import json
 from typing import Optional
+
+# 已知的手术路径节点（可进行辅助治疗决策的节点）
+_SURGICAL_NODES = {
+    "OR-2", "OR-3",
+    "ORPH-2", "ORPH-3", "ORPH-4",
+    "ORPHPV-1", "ORPHPV-2", "ORPHPV-3", "ORPHPV-4",
+    "HYPO-2", "HYPO-3", "HYPO-5",
+    "GLOT-2", "GLOT-3", "GLOT-4", "GLOT-6",
+    "SUPRA-2", "SUPRA-3", "SUPRA-5", "SUPRA-6", "SUPRA-8",
+}
 
 
 class AdjuvantRouter:
@@ -80,11 +91,19 @@ class AdjuvantRouter:
             包含以下字段的字典：
             - guideline_adjuvant_chemoRT (str): "yes"/"no"/"consider"
             - guideline_adjuvant_RT (str): "yes"/"no"/"consider"
-            - recommendation_category (str): "1类"/"2A类"/"—"
+            - recommendation_category (str): "1类"/"2A类"/"2B类"/"—"
             - adjuvant_decision_trigger (list[str]): 触发辅助治疗的特征列表
             - notes (str): 备注（如"患者拒绝治疗标记"等）
         """
-        pass
+        if nccn_node not in _SURGICAL_NODES:
+            raise ValueError(
+                f"未知或不适用辅助治疗决策的 NCCN 节点: {nccn_node!r}"
+            )
+        risk_level, triggers = self._classify_risk_level(
+            perinodal_invasion, resection_status, closest_margin_cm,
+            pT, pN, lvi_L, pni_Pn, n_positive_nodes,
+        )
+        return self._route_by_node_and_risk(nccn_node, risk_level, triggers, pN)
 
     def _classify_risk_level(
         self,
@@ -114,7 +133,81 @@ class AdjuvantRouter:
             risk_level 为 "high_risk"/"other_risk"/"no_adverse"。
             triggers 为触发各级别的特征名列表。
         """
-        pass
+        # ── 高危特征检查（1类推荐）───────────────────────────────────────────
+        high_triggers: list[str] = []
+        if perinodal_invasion == "yes":
+            high_triggers.append("perinodal_invasion")
+        if resection_status in ("R1", "R2"):
+            high_triggers.append("R1_margin")
+        if closest_margin_cm is not None and closest_margin_cm < 0.1:
+            high_triggers.append("margin_close")
+        if high_triggers:
+            return "high_risk", high_triggers
+
+        # ── 其他风险特征（2A类）────────────────────────────────────────────
+        T = self._parse_T_stage(pT)
+        N = self._parse_N_stage(pN)
+        other_triggers: list[str] = []
+        if T >= 3:
+            other_triggers.append("pT3_or_T4")
+        if N >= 2:
+            other_triggers.append("pN2_or_N3")
+        # 多淋巴结阳性（独立于 pN 分期）
+        if n_positive_nodes > 1:
+            other_triggers.append("multiple_positive_nodes")
+        if lvi_L == "yes":
+            other_triggers.append("LVI_positive")
+        if pni_Pn == "yes":
+            other_triggers.append("Pn_positive")
+        # 单淋巴结阳性（无其他风险特征）
+        if N == 1 and n_positive_nodes <= 1 and not other_triggers:
+            other_triggers.append("single_positive_lymph_node")
+        if other_triggers:
+            return "other_risk", other_triggers
+
+        return "no_adverse", []
+
+    @staticmethod
+    def _parse_T_stage(pT: str) -> int:
+        """将 pT 字符串解析为数值（Tis=0, T1=1, T2=2, T3=3, T4a=41, T4b=42）。"""
+        s = pT.strip().lower()
+        for prefix in ("pt", "ct", "t"):
+            if s.startswith(prefix):
+                s = s[len(prefix):]
+                break
+        if s in ("is", "0"):
+            return 0
+        if s == "1":
+            return 1
+        if s == "2":
+            return 2
+        if s == "3":
+            return 3
+        if s in ("4a", "4"):
+            return 41
+        if s == "4b":
+            return 42
+        raise ValueError(f"无法识别的 T 分期格式: {pT!r}")
+
+    @staticmethod
+    def _parse_N_stage(pN: str) -> int:
+        """将 pN 字符串解析为数值（N0=0, N1=1, N2/2a/2b/2c=2, N3=3）。"""
+        s = pN.strip().lower()
+        for prefix in ("pn", "cn", "n"):
+            if s.startswith(prefix):
+                s = s[len(prefix):]
+                break
+        if s == "0":
+            return 0
+        if s == "1":
+            return 1
+        if s in ("2", "2a", "2b", "2c"):
+            return 2
+        if s == "3":
+            return 3
+        if s == "+":
+            return 1
+        raise ValueError(f"无法识别的 N 分期格式: {pN!r}")
 
     def _route_by_node_and_risk(
         self,
@@ -136,7 +229,145 @@ class AdjuvantRouter:
         Returns:
             辅助治疗建议字典。
         """
-        pass
+        pN_num = self._parse_N_stage(pN)
+
+        # ── 高危特征：同步放化疗（1类，ORPHPV-1/2为2B类）────────────────────
+        if risk_level == "high_risk":
+            if nccn_node in ("ORPHPV-1", "ORPHPV-2"):
+                category = "2B类"
+            else:
+                category = "1类"
+            return {
+                "guideline_adjuvant_chemoRT": "yes",
+                "guideline_adjuvant_RT": "yes",
+                "recommendation_category": category,
+                "adjuvant_decision_trigger": triggers,
+                "notes": "",
+            }
+
+        # 是否仅有单淋巴结阳性（决定 pN1-only 节点的路由）
+        is_single_node_only = (
+            risk_level == "other_risk"
+            and len(triggers) == 1
+            and triggers[0] == "single_positive_lymph_node"
+        )
+        base_cat = "2A类" if risk_level == "other_risk" else "—"
+
+        def result(chemoRT: str, RT: str, category: Optional[str] = None) -> dict:
+            return {
+                "guideline_adjuvant_chemoRT": chemoRT,
+                "guideline_adjuvant_RT": RT,
+                "recommendation_category": category if category is not None else base_cat,
+                "adjuvant_decision_trigger": triggers,
+                "notes": "",
+            }
+
+        # ── 各节点规则（来自 context-v5 第7节）──────────────────────────────
+
+        if nccn_node == "OR-2":
+            # 无阳性LN，无不良 → end；1个阳性LN → 考虑RT；其他风险 → RT
+            if risk_level == "no_adverse":
+                return result("no", "no", "—")
+            if is_single_node_only:
+                return result("no", "consider", "—")
+            return result("no", "yes")
+
+        if nccn_node == "OR-3":
+            # 无不良 → 考虑RT；高危（已处理）；其他 → RT
+            if risk_level == "no_adverse":
+                return result("no", "consider", "—")
+            return result("no", "yes")
+
+        if nccn_node == "ORPH-2":
+            # pN0无不良 → end；pN1无其他 → 考虑RT；其他 → RT
+            if risk_level == "no_adverse":
+                if pN_num == 0:
+                    return result("no", "no", "—")
+                return result("no", "consider", "—")
+            if is_single_node_only:
+                return result("no", "consider", "—")
+            return result("no", "yes")
+
+        if nccn_node in ("ORPH-3", "ORPH-4"):
+            # 无不良 → RT（ORPH-3/4节点本身要求RT）；其他 → RT
+            if risk_level == "no_adverse":
+                return result("no", "yes", "—")
+            return result("no", "yes")
+
+        if nccn_node in ("ORPHPV-1", "ORPHPV-2"):
+            # 无不良 → end；其他 → RT（2B类）
+            if risk_level == "no_adverse":
+                return result("no", "no", "—")
+            if is_single_node_only:
+                return result("no", "consider", "2B类")
+            return result("no", "yes", "2B类")
+
+        if nccn_node in ("ORPHPV-3", "ORPHPV-4"):
+            # 无不良 → end；其他 → RT
+            if risk_level == "no_adverse":
+                return result("no", "no", "—")
+            if is_single_node_only:
+                return result("no", "consider", "—")
+            return result("no", "yes")
+
+        if nccn_node in ("HYPO-2", "HYPO-3"):
+            # pN0无不良 → end；pN1无其他 → 考虑RT；其他 → RT
+            if risk_level == "no_adverse":
+                if pN_num == 0:
+                    return result("no", "no", "—")
+                return result("no", "consider", "—")
+            if is_single_node_only:
+                return result("no", "consider", "—")
+            return result("no", "yes")
+
+        if nccn_node == "HYPO-5":
+            # T4a升期后切入，无end案例；其他 → RT
+            if risk_level == "no_adverse":
+                return result("no", "yes", "2A类")
+            return result("no", "yes")
+
+        if nccn_node in ("GLOT-2", "GLOT-3", "GLOT-6"):
+            # 原位癌/pN0无不良 → end/观察；pN1无其他 → 考虑RT；其他 → RT
+            if risk_level == "no_adverse":
+                if pN_num == 0:
+                    return result("no", "no", "—")
+                return result("no", "consider", "—")
+            if is_single_node_only:
+                return result("no", "consider", "—")
+            return result("no", "yes")
+
+        if nccn_node == "GLOT-4":
+            # 无不良 → end；其他 → RT
+            if risk_level == "no_adverse":
+                return result("no", "no", "—")
+            if is_single_node_only:
+                return result("no", "consider", "—")
+            return result("no", "yes")
+
+        if nccn_node in ("SUPRA-2", "SUPRA-3"):
+            # N0无不良 → end；单LN阳性 → 考虑RT；其他 → RT
+            if risk_level == "no_adverse":
+                if pN_num == 0:
+                    return result("no", "no", "—")
+                return result("no", "consider", "—")
+            if is_single_node_only:
+                return result("no", "consider", "—")
+            return result("no", "yes")
+
+        if nccn_node in ("SUPRA-5", "SUPRA-6"):
+            # 无不良 → 考虑RT；其他 → RT
+            if risk_level in ("no_adverse",) or is_single_node_only:
+                return result("no", "consider", "—")
+            return result("no", "yes")
+
+        if nccn_node == "SUPRA-8":
+            # T4a节点，无end案例；其他 → RT
+            if risk_level == "no_adverse":
+                return result("no", "yes", "2A类")
+            return result("no", "yes")
+
+        # 不应到达此处（_SURGICAL_NODES 已在 route() 中校验）
+        raise ValueError(f"节点路由未覆盖: {nccn_node!r}")
 
 
 def parse_args() -> argparse.Namespace:
@@ -198,8 +429,20 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     """命令行调试入口。"""
-    parse_args()  # ensures --help works; business logic not yet implemented
-    pass
+    args = parse_args()
+    router = AdjuvantRouter()
+    result = router.route(
+        nccn_node=args.nccn_node,
+        pT=args.pT,
+        pN=args.pN,
+        perinodal_invasion=args.perinodal,
+        resection_status=args.resection_status,
+        closest_margin_cm=args.closest_margin,
+        lvi_L=args.lvi,
+        pni_Pn=args.pni,
+        n_positive_nodes=args.n_positive_nodes,
+    )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
